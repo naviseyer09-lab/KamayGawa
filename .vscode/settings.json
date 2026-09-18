@@ -1,0 +1,10 @@
+{
+  "typescript.validate.enable": false,
+  "css.validate": false,
+  "scss.validate": false,
+  "less.validate": false,
+  "html.validate": false,
+  "css.lint.unknownAtRules": "ignore",
+  "css.lint.unknownProperties": "ignore",
+  "problems.decorations.enabled": false
+}
