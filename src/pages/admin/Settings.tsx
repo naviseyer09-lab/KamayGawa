@@ -5,7 +5,7 @@ export default function AdminSettings() {
   const [settings, setSettings] = useState({
     siteName: "KamayGawa",
     tagline: "Skilled Hands. Better Opportunities.",
-    city: "Cabanatuan City",
+    city: "talavera City",
     province: "Nueva Ecija",
     adminEmail: "admin@kamaygawa.gov.ph",
     matchingEnabled: true,
