@@ -1,5 +1,22 @@
-import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
-import type { User, Worker, Employer, Job, Match, Notification, UserRole } from "../types";
+import {
+  createContext,
+  useContext,
+  useState,
+  useCallback,
+  useEffect,
+  type ReactNode,
+} from "react";
+
+import type {
+  User,
+  Worker,
+  Employer,
+  Job,
+  Match,
+  Notification,
+  UserRole,
+} from "../types";
+
 import {
   users as initialUsers,
   workers as initialWorkers,
@@ -8,7 +25,9 @@ import {
   initialMatches,
   notifications as initialNotifications,
 } from "../data/mockData";
+
 import { runGaleShapley } from "../lib/galeShapley";
+import { apiRequest } from "../services/api";
 
 interface AuthResult {
   success: boolean;
@@ -26,9 +45,19 @@ interface AppContextType {
   matches: Match[];
   notifications: Notification[];
 
-  login: (email: string, password: string) => AuthResult;
+  authLoading: boolean;
+
+  login: (email: string, password: string) => Promise<AuthResult>;
   logout: () => void;
-  register: (data: Partial<User> & { role: string; firstName?: string; lastName?: string; companyName?: string }) => AuthResult;
+
+  register: (
+    data: Partial<User> & {
+      role: string;
+      firstName?: string;
+      lastName?: string;
+      companyName?: string;
+    }
+  ) => Promise<AuthResult>;
 
   currentWorker: Worker | null;
   currentEmployer: Employer | null;
@@ -53,77 +82,202 @@ const AppContext = createContext<AppContextType | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+
+  const [authLoading, setAuthLoading] = useState(true);
+
   const [users, setUsers] = useState<User[]>(initialUsers);
   const [workers, setWorkers] = useState<Worker[]>(initialWorkers);
   const [employers, setEmployers] = useState<Employer[]>(initialEmployers);
   const [jobs, setJobs] = useState<Job[]>(initialJobs);
   const [matches, setMatches] = useState<Match[]>(initialMatches);
-  const [notifications, setNotifications] = useState<Notification[]>(initialNotifications);
+  const [notifications, setNotifications] = useState<Notification[]>(
+    initialNotifications
+  );
+
+  // Convert backend user into frontend user format.
+  const createFrontendUser = (data: any): User => ({
+    id: String(data.id),
+    email: data.email,
+    password: "",
+    role: data.role as UserRole,
+    createdAt: data.createdAt || new Date().toISOString(),
+  });
+
+  // Restore login session when browser refreshes.
+  useEffect(() => {
+    let active = true;
+
+    const restoreSession = async () => {
+      const token = localStorage.getItem("kamaygawa_token");
+
+      if (!token) {
+        if (active) setAuthLoading(false);
+        return;
+      }
+
+      try {
+        const response = await apiRequest("/auth/me");
+
+        if (!active) return;
+
+        const user = createFrontendUser(response.user);
+
+        setCurrentUser(user);
+        setUsers((previous) => [
+          ...previous.filter((item) => item.id !== user.id),
+          user,
+        ]);
+      } catch (error) {
+        localStorage.removeItem("kamaygawa_token");
+        localStorage.removeItem("kamaygawa_user");
+
+        if (active) setCurrentUser(null);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    };
+
+    restoreSession();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // LOGIN USING MYSQL BACKEND
+  const login = useCallback(
+    async (email: string, password: string): Promise<AuthResult> => {
+      try {
+        const response = await apiRequest("/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            email,
+            password,
+          }),
+        });
+
+        if (!response.success || !response.token || !response.user) {
+          return {
+            success: false,
+            message: response.message || "Login failed.",
+          };
+        }
+
+        localStorage.setItem("kamaygawa_token", response.token);
+
+        const user = createFrontendUser(response.user);
+
+        localStorage.setItem(
+          "kamaygawa_user",
+          JSON.stringify(user)
+        );
+
+        setCurrentUser(user);
+
+        setUsers((previous) => [
+          ...previous.filter((item) => item.id !== user.id),
+          user,
+        ]);
+
+        return {
+          success: true,
+          message: response.message || "Login successful.",
+          role: user.role,
+          user,
+        };
+      } catch (error) {
+        return {
+          success: false,
+          message:
+            error instanceof Error
+              ? error.message
+              : "Unable to connect to server.",
+        };
+      }
+    },
+    []
+  );
+
+  // LOGOUT
+  const logout = useCallback(() => {
+    localStorage.removeItem("kamaygawa_token");
+    localStorage.removeItem("kamaygawa_user");
+
+    setCurrentUser(null);
+  }, []);
+
+  // REGISTER USING MYSQL BACKEND
+  const register = useCallback(
+    async (data: any): Promise<AuthResult> => {
+      try {
+        if (!["worker", "employer"].includes(data.role)) {
+          return {
+            success: false,
+            message: "Public admin registration is not allowed.",
+          };
+        }
+
+        const response = await apiRequest("/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            email: data.email,
+            password: data.password,
+            role: data.role,
+            firstName: data.firstName,
+            lastName: data.lastName,
+            companyName: data.companyName,
+          }),
+        });
+
+        if (!response.success || !response.token || !response.user) {
+          return {
+            success: false,
+            message: response.message || "Registration failed.",
+          };
+        }
+
+        localStorage.setItem("kamaygawa_token", response.token);
+
+        const user = createFrontendUser(response.user);
+
+        localStorage.setItem(
+          "kamaygawa_user",
+          JSON.stringify(user)
+        );
+
+        setCurrentUser(user);
+
+        setUsers((previous) => [
+          ...previous.filter((item) => item.id !== user.id),
+          user,
+        ]);
+
+        return {
+          success: true,
+          message: response.message || "Account created successfully.",
+          role: user.role,
+          user,
+        };
+      } catch (error) {
+        return {
+          success: false,
+          message:
+            error instanceof Error
+              ? error.message
+              : "Registration failed.",
+        };
+      }
+    },
+    []
+  );
 
   const currentWorker = currentUser
     ? workers.find((w) => w.userId === currentUser.id) ?? null
     : null;
+
   const currentEmployer = currentUser
     ? employers.find((e) => e.userId === currentUser.id) ?? null
     : null;
-
-  const login = useCallback((email: string, password: string): AuthResult => {
-    const user = users.find((u) => u.email === email && u.password === password);
-    if (!user) return { success: false, message: "Invalid email or password." };
-    setCurrentUser(user);
-    return { success: true, message: "Login successful.", role: user.role, user };
-  }, [users]);
-
-  const logout = useCallback(() => setCurrentUser(null), []);
-
-  const register = useCallback((data: any): AuthResult => {
-    if (users.find((u) => u.email === data.email)) {
-      return { success: false, message: "Email already registered." };
-    }
-    const newUser: User = {
-      id: `u${Date.now()}`,
-      email: data.email,
-      password: data.password,
-      role: data.role,
-      createdAt: new Date().toISOString().split("T")[0],
-    };
-    setUsers((prev) => [...prev, newUser]);
-
-    if (data.role === "worker") {
-      const newWorker: Worker = {
-        id: `w${Date.now()}`,
-        userId: newUser.id,
-        firstName: data.firstName ?? "",
-        lastName: data.lastName ?? "",
-        photo: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=80&h=80&fit=crop&auto=format",
-        phone: "", address: "", barangay: "", birthdate: "", gender: "",
-        bio: "",
-        certifications: [], skills: [],
-        experience: 0, experienceDetails: "",
-        preferredJob: "", preferredSalaryMin: 0, preferredSalaryMax: 0,
-        preferredLocation: "Cabanatuan City", employmentType: "Full-time", availability: "Immediate",
-        isVerified: false, isActive: true,
-        joinedAt: new Date().toISOString().split("T")[0],
-      };
-      setWorkers((prev) => [...prev, newWorker]);
-    } else if (data.role === "employer") {
-      const newEmployer: Employer = {
-        id: `e${Date.now()}`,
-        userId: newUser.id,
-        companyName: data.companyName ?? "",
-        logo: "https://images.unsplash.com/photo-1497366216548-37526070297c?w=80&h=80&fit=crop&auto=format",
-        industry: "", description: "", address: "", barangay: "",
-        phone: "", email: data.email, website: "",
-        contactPerson: "", contactPosition: "",
-        isVerified: false, isActive: true,
-        joinedAt: new Date().toISOString().split("T")[0],
-      };
-      setEmployers((prev) => [...prev, newEmployer]);
-    }
-
-    setCurrentUser(newUser);
-    return { success: true, message: "Account created successfully.", role: newUser.role, user: newUser };
-  }, [users]);
 
   const updateWorker = useCallback((w: Worker) => {
     setWorkers((prev) => prev.map((x) => (x.id === w.id ? w : x)));
@@ -146,29 +300,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const verifyWorker = useCallback((id: string) => {
-    setWorkers((prev) => prev.map((w) => (w.id === id ? { ...w, isVerified: true } : w)));
-  }, []);
-
-  const verifyEmployer = useCallback((id: string) => {
-    setEmployers((prev) => prev.map((e) => (e.id === id ? { ...e, isVerified: true } : e)));
-  }, []);
-
-  const verifyCertification = useCallback((workerId: string, certId: string) => {
     setWorkers((prev) =>
-      prev.map((w) => {
-        if (w.id !== workerId) return w;
-        return {
-          ...w,
-          certifications: w.certifications.map((c) =>
-            c.id === certId ? { ...c, verified: true } : c
-          ),
-        };
-      })
+      prev.map((w) => (w.id === id ? { ...w, isVerified: true } : w))
     );
   }, []);
 
+  const verifyEmployer = useCallback((id: string) => {
+    setEmployers((prev) =>
+      prev.map((e) => (e.id === id ? { ...e, isVerified: true } : e))
+    );
+  }, []);
+
+  const verifyCertification = useCallback(
+    (workerId: string, certId: string) => {
+      setWorkers((prev) =>
+        prev.map((w) => {
+          if (w.id !== workerId) return w;
+
+          return {
+            ...w,
+            certifications: w.certifications.map((c) =>
+              c.id === certId ? { ...c, verified: true } : c
+            ),
+          };
+        })
+      );
+    },
+    []
+  );
+
   const runMatching = useCallback(() => {
     const gsResults = runGaleShapley(workers, jobs, employers);
+
     const newMatches: Match[] = gsResults.map((r) => ({
       id: `m${Date.now()}-${r.workerId}`,
       workerId: r.workerId,
@@ -180,12 +343,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       matchedAt: new Date().toISOString().split("T")[0],
       updatedAt: new Date().toISOString().split("T")[0],
     }));
+
     setMatches(newMatches);
-    // Add notifications
+
     for (const m of newMatches) {
       const worker = workers.find((w) => w.id === m.workerId);
       const job = jobs.find((j) => j.id === m.jobId);
       const employer = employers.find((e) => e.id === m.employerId);
+
       if (worker && job && employer) {
         setNotifications((prev) => [
           ...prev,
@@ -202,17 +367,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ]);
       }
     }
+
     return newMatches;
   }, [workers, jobs, employers]);
 
-  const updateMatchStatus = useCallback((matchId: string, status: Match["status"]) => {
-    setMatches((prev) =>
-      prev.map((m) => (m.id === matchId ? { ...m, status, updatedAt: new Date().toISOString().split("T")[0] } : m))
-    );
-  }, []);
+  const updateMatchStatus = useCallback(
+    (matchId: string, status: Match["status"]) => {
+      setMatches((prev) =>
+        prev.map((m) =>
+          m.id === matchId
+            ? {
+                ...m,
+                status,
+                updatedAt: new Date().toISOString().split("T")[0],
+              }
+            : m
+        )
+      );
+    },
+    []
+  );
 
   const markNotificationRead = useCallback((id: string) => {
-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+    );
   }, []);
 
   const markAllNotificationsRead = useCallback((userId: string) => {
@@ -221,30 +400,58 @@ export function AppProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
-  const addNotification = useCallback((n: Omit<Notification, "id" | "createdAt">) => {
-    setNotifications((prev) => [
-      ...prev,
-      { ...n, id: `n${Date.now()}`, createdAt: new Date().toISOString().split("T")[0] },
-    ]);
-  }, []);
+  const addNotification = useCallback(
+    (n: Omit<Notification, "id" | "createdAt">) => {
+      setNotifications((prev) => [
+        ...prev,
+        {
+          ...n,
+          id: `n${Date.now()}`,
+          createdAt: new Date().toISOString().split("T")[0],
+        },
+      ]);
+    },
+    []
+  );
 
   const getUnreadCount = useCallback(
-    (userId: string) => notifications.filter((n) => n.userId === userId && !n.read).length,
+    (userId: string) =>
+      notifications.filter((n) => n.userId === userId && !n.read).length,
     [notifications]
   );
 
   return (
-    <AppContext.Provider value={{
-      currentUser, users, workers, employers, jobs, matches, notifications,
-      login, logout, register,
-      currentWorker, currentEmployer,
-      updateWorker, updateEmployer,
-      addJob, updateJob, deleteJob,
-      verifyWorker, verifyEmployer, verifyCertification,
-      runMatching, updateMatchStatus,
-      markNotificationRead, markAllNotificationsRead, addNotification,
-      getUnreadCount,
-    }}>
+    <AppContext.Provider
+      value={{
+        currentUser,
+        users,
+        workers,
+        employers,
+        jobs,
+        matches,
+        notifications,
+        authLoading,
+        login,
+        logout,
+        register,
+        currentWorker,
+        currentEmployer,
+        updateWorker,
+        updateEmployer,
+        addJob,
+        updateJob,
+        deleteJob,
+        verifyWorker,
+        verifyEmployer,
+        verifyCertification,
+        runMatching,
+        updateMatchStatus,
+        markNotificationRead,
+        markAllNotificationsRead,
+        addNotification,
+        getUnreadCount,
+      }}
+    >
       {children}
     </AppContext.Provider>
   );
@@ -252,6 +459,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
 export function useApp() {
   const ctx = useContext(AppContext);
-  if (!ctx) throw new Error("useApp must be used within AppProvider");
+
+  if (!ctx) {
+    throw new Error("useApp must be used within AppProvider");
+  }
+
   return ctx;
 }
